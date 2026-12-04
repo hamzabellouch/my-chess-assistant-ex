@@ -15,6 +15,8 @@
   function fenFromMoveList() {
     const nodes = [...document.querySelectorAll(".node-highlight-content")];
     if (!nodes.length) return null;
+    const isSelected = (n) => n.classList.contains("selected") || !!n.closest(".selected");
+    const hasSelected = nodes.some(isSelected);
     const game = new Chess();
     for (const n of nodes) {
       let san = "";
@@ -24,8 +26,10 @@
         else san += c.textContent || "";
       });
       san = san.replace(/\s+/g, "");
-      if (!san) continue;
-      if (!game.move(san, { sloppy: true })) return null;
+      if (san) {
+        if (!game.move(san, { sloppy: true })) return null;
+      }
+      if (hasSelected && isSelected(n)) break;
     }
     return game.fen();
   }
@@ -35,7 +39,7 @@
     const b = boardEl();
     if (!b) return null;
     const grid = Array.from({ length: 8 }, () => Array(8).fill(""));
-    let count = 0;
+    let pieceCount = 0;
     b.querySelectorAll(".piece").forEach((p) => {
       const sq = /square-(\d)(\d)/.exec(p.className);
       const ty = /\b([wb])([pnbrqk])\b/.exec(p.className);
@@ -43,9 +47,9 @@
       const file = +sq[1] - 1, rank = +sq[2] - 1;
       const ch = ty[2];
       grid[7 - rank][file] = ty[1] === "w" ? ch.toUpperCase() : ch;
-      count++;
+      pieceCount++;
     });
-    if (count < 2) return null;
+    if (pieceCount < 2) return null;
     const rows = grid.map((r) => {
       let s = "", e = 0;
       r.forEach((c) => { if (c) { if (e) s += e; e = 0; s += c; } else e++; });
@@ -191,7 +195,7 @@
 
     // Dragging (header is the handle)
     head.addEventListener("pointerdown", (e) => {
-      if (e.target === gear) return;
+      if (e.button !== 0 || e.target.closest("button")) return;
       const r = panelEl.getBoundingClientRect();
       const dx = e.clientX - r.left, dy = e.clientY - r.top;
       head.setPointerCapture(e.pointerId);
@@ -202,10 +206,12 @@
       const up = () => {
         head.removeEventListener("pointermove", move);
         head.removeEventListener("pointerup", up);
+        head.removeEventListener("pointercancel", up);
         savePrefs();
       };
       head.addEventListener("pointermove", move);
       head.addEventListener("pointerup", up);
+      head.addEventListener("pointercancel", up);
     });
 
     if (!pos) {
@@ -264,6 +270,17 @@
   }
 
   const lines = {};
+  function redrawArrows() {
+    const svg = overlay();
+    if (!svg) return;
+    svg.replaceChildren();
+    const flipped = isFlipped();
+    for (let r = 1; r <= count; r++) {
+      const l = lines[r];
+      if (l) drawArrow(svg, l.rank, l.move, COLORS[l.rank - 1] || "#999", flipped);
+    }
+  }
+
   function renderPanel(fen, depth) {
     panel();
     const side = fen.split(" ")[1] === "w" ? "White" : "Black";
@@ -271,8 +288,9 @@
     for (let r = 1; r <= count; r++) {
       const l = lines[r];
       if (!l) continue;
+      const promo = l.move.length > 4 ? "=" + l.move[4].toUpperCase() : "";
       html += `<div><span style="color:${COLORS[r - 1]}">\u25cf</span> ` +
-        `${l.move.slice(0, 2)}\u2192${l.move.slice(2, 4)} ` +
+        `${l.move.slice(0, 2)}\u2192${l.move.slice(2, 4)}${promo} ` +
         `<b>${winPct(l).toFixed(0)}%</b> <span style="opacity:.7">(${scoreText(l)})</span></div>`;
     }
     bodyEl.innerHTML = html;
@@ -282,6 +300,7 @@
   // ---------- Loop ----------
 
   let lastFen = null;
+  let lastFlipped = null;
 
   function isPlayComputer() {
     return window.location.pathname.startsWith("/play/computer");
@@ -290,27 +309,54 @@
   function tick() {
     if (!isPlayComputer()) {
       if (panelEl) panelEl.style.display = "none";
-      overlay()?.replaceChildren();
+      boardEl()?.querySelector("#mca-overlay")?.replaceChildren();
       return;
     }
     if (!boardEl()) { if (panelEl) panelEl.style.display = "none"; return; }
     panel().style.display = "block";
     const fen = getFen();
-    if (!fen || fen === lastFen) return;
+    if (!fen) return;
+    const flipped = isFlipped();
+    if (fen === lastFen) {
+      if (flipped !== lastFlipped) {
+        lastFlipped = flipped;
+        redrawArrows();
+      }
+      return;
+    }
     lastFen = fen;
+    lastFlipped = flipped;
     overlay()?.replaceChildren();
     for (const k in lines) delete lines[k];
-    chrome.runtime.sendMessage({ type: "ANALYZE", fen, depth: DEPTH, multipv: count });
+    bodyEl.textContent = "Analyzing\u2026";
+    try {
+      const p = chrome.runtime.sendMessage({ type: "ANALYZE", fen, depth: DEPTH, multipv: count });
+      if (p && typeof p.catch === "function") p.catch(() => { lastFen = null; });
+    } catch (e) {
+      lastFen = null;
+    }
   }
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!isPlayComputer()) return;
+    if (msg.type === "ENGINE_DONE") {
+      if (msg.fen === lastFen && msg.bestmove === "(none)") {
+        panel();
+        bodyEl.textContent = "Game over";
+        applyPos();
+      }
+      return;
+    }
     if (msg.type !== "ENGINE_LINE" || msg.fen !== lastFen || msg.rank > count) return;
     const svg = overlay();
     if (!svg) return;
     drawArrow(svg, msg.rank, msg.move, COLORS[msg.rank - 1] || "#999", isFlipped());
     lines[msg.rank] = msg;
     renderPanel(msg.fen, msg.depth);
+  });
+
+  window.addEventListener("resize", () => {
+    if (panelEl && pos) applyPos();
   });
 
   function start() { setInterval(tick, 700); }

@@ -24,11 +24,18 @@ engine.onmessage = (e) => {
   if (typeof line !== "string") return;
 
   if (line.startsWith("bestmove")) {
+    const finished = current;
     searching = false;
     if (pending) {
       const r = pending;
       pending = null;
       startSearch(r);
+    } else if (finished && finished.tabId != null) {
+      chrome.tabs.sendMessage(finished.tabId, {
+        type: "ENGINE_DONE",
+        fen: finished.fen,
+        bestmove: line.split(/\s+/)[1] || "(none)"
+      }).catch(() => {});
     }
     return;
   }

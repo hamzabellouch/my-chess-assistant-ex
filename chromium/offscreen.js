@@ -23,8 +23,20 @@ engine.onmessage = (e) => {
   if (typeof line !== "string") return;
 
   if (line.startsWith("bestmove")) {
+    const finished = current;
     searching = false;
-    if (pending) { const r = pending; pending = null; startSearch(r); }
+    if (pending) {
+      const r = pending;
+      pending = null;
+      startSearch(r);
+    } else if (finished && finished.tabId != null) {
+      chrome.runtime.sendMessage({
+        type: "ENGINE_DONE",
+        tabId: finished.tabId,
+        fen: finished.fen,
+        bestmove: line.split(/\s+/)[1] || "(none)"
+      }).catch(() => {});
+    }
     return;
   }
   if (!current) return;
@@ -40,7 +52,7 @@ engine.onmessage = (e) => {
       scoreType: m[3],
       score: +m[4],
       move: m[5]
-    });
+    }).catch(() => {});
   }
 };
 
@@ -58,3 +70,5 @@ chrome.runtime.onMessage.addListener((msg) => {
     startSearch(msg);
   }
 });
+
+chrome.runtime.sendMessage({ type: "OFFSCREEN_READY" }).catch(() => {});
